@@ -2,7 +2,7 @@
 
 **Finding:** _pending — filled in from `results/` once human labelling is done. Every number in this README comes from a script in this repo._
 
-**Live demo:** _pending (Streamlit Community Cloud)_
+**Live demo:** https://kushagra481-iudex-app-claudefriendly-franklin-59ulcy-txbohb.streamlit.app/
 
 An open benchmark that measures how well automated judges detect that a voice agent got stuck in a loop on
 Hinglish and Tamil (Tanglish) calls, and how many human labels are needed to tell judges apart.
