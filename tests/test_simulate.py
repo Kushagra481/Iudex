@@ -184,3 +184,15 @@ async def test_agent_hears_asr_version_and_clean_text_is_kept():
                                                          hear=lambda s: s.upper(), return_clean=True)
     assert heard == ["HAAN THEEK HAI"] * 2
     assert turns[0]["content"] == "HAAN THEEK HAI" and clean == ["haan theek hai"] * 2
+
+
+async def test_empty_caller_line_is_retryable_not_sent_to_agent():
+    class A:
+        async def turn(self, history):
+            raise AssertionError("agent must not be called without a caller turn")
+
+    async def caller(h, p, b, l):
+        return "   "
+
+    with pytest.raises(simulate.Retryable):
+        await simulate.run_conversation(A(), caller, persona="cooperative", brief="", language="hinglish", max_turns=3)

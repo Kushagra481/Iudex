@@ -131,6 +131,9 @@ async def run_conversation(agent, caller: CallerFn, *, persona: str, brief: str,
         n_caller = sum(t["role"] == "user" for t in turns) + 1
         hung_up = HANGUP in said and n_caller >= min_turns_before_hangup
         said = said.replace(HANGUP, "").strip()
+        if not said and not hung_up:
+            # e.g. a thinking model that spent its budget on hidden reasoning; never call the agent with nothing
+            raise Retryable("empty caller line")
         if said:
             clean.append(said)
             turns.append({"role": "user", "content": hear(said) if hear else said})
@@ -242,7 +245,7 @@ def make_caller(llm: LLM, model: str, seed: int) -> CallerFn:
         if not flipped:
             flipped = [{"role": "user", "content": "(Your phone rings. You pick up.)"}]
         res = await llm.chat(model, [{"role": "system", "content": caller_system_prompt(persona, brief, language)}]
-                             + flipped, temperature=0.9, max_tokens=120, seed=seed + len(turns), purpose="caller")
+                             + flipped, temperature=0.9, max_tokens=1500, seed=seed + len(turns), purpose="caller")
         return res.text
 
     return caller
