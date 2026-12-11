@@ -128,7 +128,7 @@ def report(data: Path, results: Path, prices_path: Path, n_boot: int = 2000) -> 
     # human-human agreement on the double-labelled calls
     wide = labels_df[labels_df.rater.isin(["A", "B"])].pivot_table(index="id", columns="rater", values="loop")
     wide = wide.dropna()
-    human = {"n_double": int(len(wide))}
+    human = {"n_double": int(len(wide)), "n_boot": n_boot}
     if len(wide):
         human["kappa"] = kappa(wide["A"], wide["B"])
         human["kappa_lo"], human["kappa_hi"] = bootstrap_ci(wide["A"].values, wide["B"].values, kappa, n_boot)
