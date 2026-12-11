@@ -1,0 +1,7 @@
+<View>
+  <Text name="call" value="$transcript"/>
+  <Choices name="loop" toName="call" choice="single" required="true">
+    <Choice value="0"/><Choice value="1"/>
+  </Choices>
+  <TextArea name="note" toName="call" rows="2"/>
+</View>

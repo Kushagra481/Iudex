@@ -1,0 +1,2 @@
+loop = 1: the agent asks for or states the same thing 3 or more times and the call is not moving forward. Rewordings and language switches count. Ping-pong between two questions counts.
+loop = 0: the caller asked for a repeat; one re-ask after silence or an unclear answer; reading details back to confirm; repeated goodbyes.

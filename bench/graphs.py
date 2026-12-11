@@ -40,8 +40,9 @@ def _exits() -> list[dict]:
 
 
 def _exit_edges() -> list[dict]:
-    return [{"to_node_id": "callback", "condition": CALLBACK},
-            {"to_node_id": "goodbye", "condition": REFUSE}]
+    # Explicit function names: the last forward node also has a completion edge into `goodbye`.
+    return [{"to_node_id": "callback", "condition": CALLBACK, "function_name": "caller_wants_callback"},
+            {"to_node_id": "goodbye", "condition": REFUSE, "function_name": "caller_refuses"}]
 
 
 # Each spec: who the agent is, the forward nodes (exits are appended), and where each fault lands.

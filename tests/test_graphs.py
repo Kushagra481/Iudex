@@ -100,3 +100,11 @@ def test_build_returns_fresh_copies():
 def test_unknown_fault_raises():
     with pytest.raises(ValueError):
         graphs.build("payment_reminder", "bogus", "hinglish")
+
+
+@pytest.mark.parametrize("name", NAMES)
+@pytest.mark.parametrize("fault", FAULTS)
+def test_function_names_unique_per_node(name, fault):
+    for n in graphs.build(name, fault, "hinglish")["nodes"]:
+        fns = [e.get("function_name") or f"transition_to_{e['to_node_id']}" for e in n["edges"]]
+        assert len(fns) == len(set(fns)), (name, n["id"])
