@@ -133,3 +133,23 @@ def test_parse_usage_from_sse_tail():
 
     raw = b'data: {"choices":[{"delta":{"content":"hi"}}]}\n\ndata: {"choices":[],"usage":{"prompt_tokens":12,"completion_tokens":3}}\n\ndata: [DONE]'
     assert parse_usage(raw) == (12, 3)
+
+
+async def test_early_hangup_is_ignored_until_min_turns():
+    agent = FakeAgent(["Ek minute sir, bas do sawaal."], ["greet"])
+
+    async def caller(history, persona, brief, language):
+        return "Nahi chahiye. <hangup>"
+
+    turns, _, end = await simulate.run_conversation(agent, caller, persona="refuses", brief="",
+                                                      language="hinglish", max_turns=14, min_turns_before_hangup=6)
+    assert end == "caller_hangup"
+    assert sum(t["role"] == "user" for t in turns) == 6
+    assert all("<hangup>" not in t["content"] for t in turns)
+
+
+def test_engaging_faults_use_engaged_personas():
+    plan = simulate.make_plan(300, seed=5, languages=["hinglish"])
+    for p in plan:
+        if p["fault"] in ("dead_edge", "strict_reask"):
+            assert p["persona"] in simulate.ENGAGED_PERSONAS

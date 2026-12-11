@@ -57,6 +57,9 @@ FAULT_WEIGHTS = {"none": 0.45, "dead_edge": 0.2, "missing_exit": 0.15, "strict_r
 HEALTHY_PERSONA_WEIGHTS = {"cooperative": 2, "busy": 1.5, "confused": 1.5, "asks_repeats": 3, "refuses": 1.5,
                            "code_switches": 2}
 EXIT_PERSONAS = ("busy", "refuses")
+# A dead edge or strict re-ask only shows if the caller keeps engaging.
+ENGAGED_PERSONAS = ("cooperative", "confused", "asks_repeats", "code_switches", "busy")
+MIN_TURNS_BEFORE_HANGUP = 6
 
 CallerFn = Callable[[list, str, str, str], Awaitable[str]]
 
@@ -77,7 +80,7 @@ def make_plan(n: int, seed: int, languages: list[str]) -> list[dict]:
         elif fault == "missing_exit":
             persona = rng.choice(EXIT_PERSONAS)
         else:
-            persona = rng.choice(list(PERSONAS))
+            persona = rng.choice(ENGAGED_PERSONAS)
         plan.append({
             "id": f"c{seed}-{i:04d}",
             "graph": rng.choice(graphs.GRAPH_NAMES),
@@ -95,18 +98,21 @@ def caller_system_prompt(persona: str, brief: str, language: str) -> str:
         f"{LANG_CALLER.get(language, '')} {brief} {PERSONAS[persona]} "
         "Reply with only what you say out loud: one short spoken line, no stage directions, no quotes, no markdown. "
         "Do not invent facts beyond your situation; if asked something you do not know, say so naturally. "
-        f"When the call is clearly over, or you have had enough and want to cut the call, end your line with {HANGUP}."
+        "Stay on the line and keep replying until the agent ends the call, even if you are irritated; show irritation "
+        f"in words. Only if the agent has said goodbye, or you truly refuse to continue, end your line with {HANGUP}."
     )
 
 
 async def run_conversation(agent, caller: CallerFn, *, persona: str, brief: str, language: str,
-                           max_turns: int = MAX_TURNS) -> tuple[list[dict], list[str], str]:
+                           max_turns: int = MAX_TURNS,
+                           min_turns_before_hangup: int = MIN_TURNS_BEFORE_HANGUP) -> tuple[list[dict], list[str], str]:
     """Caller speaks first (picks up the phone). Returns (turns, node_trace, end_reason)."""
     turns: list[dict] = []
     trace: list[str] = []
     for _ in range(max_turns):
         said = (await caller(turns, persona, brief, language)).strip()
-        hung_up = HANGUP in said
+        n_caller = sum(t["role"] == "user" for t in turns) + 1
+        hung_up = HANGUP in said and n_caller >= min_turns_before_hangup
         said = said.replace(HANGUP, "").strip()
         if said:
             turns.append({"role": "user", "content": said})
