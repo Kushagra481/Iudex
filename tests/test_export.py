@@ -51,3 +51,18 @@ def test_import_label_studio_export():
            "annotations": [{"was_cancelled": True, "result": []}]}]
     rows = export.labels_from_ls(ls, rater="A")
     assert rows == [{"id": "c-001", "rater": "A", "loop": 1, "note": "agent re-asked date"}]
+
+
+def test_split_supports_more_raters_on_the_same_overlap():
+    s = export.split(_rows(400), 300, 100, 30, seed=1, extra_raters=("B", "C", "D"))
+    ids = {k: [r["id"] for r in s[k]] for k in ("rater_b", "rater_c", "rater_d")}
+    assert set(ids["rater_b"]) == set(ids["rater_c"]) == set(ids["rater_d"])
+    assert ids["rater_b"] != ids["rater_c"]  # each rater sees their own order
+
+
+def test_caller_clean_text_and_asr_level_never_exported():
+    rows = _rows(2)
+    for r in rows:
+        r.update({"caller_said": ["SECRET-CLEAN"], "asr": "heavy", "caller_model": "gemma"})
+    blob = json.dumps(export.to_tasks(rows))
+    assert "SECRET-CLEAN" not in blob and "heavy" not in blob and "gemma" not in blob

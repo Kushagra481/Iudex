@@ -76,6 +76,8 @@ def load():
         "curves": pd.read_csv(RESULTS / "curves.csv") if (RESULTS / "curves.csv").exists() else None,
         "human": json.loads((RESULTS / "human.json").read_text()) if (RESULTS / "human.json").exists() else None,
         "pairs": json.loads((RESULTS / "pairs.json").read_text()) if (RESULTS / "pairs.json").exists() else [],
+        "latency": pd.read_csv(RESULTS / "latency.csv") if (RESULTS / "latency.csv").exists()
+        and (RESULTS / "latency.csv").stat().st_size > 1 else None,
         "transcripts": {t["id"]: t for t in _jsonl(DATA / "transcripts.jsonl")},
         "verdicts": pd.DataFrame(_jsonl(DATA / "verdicts.jsonl")),
         "labels": pd.read_csv(DATA / "labels.csv") if (DATA / "labels.csv").exists() else None,
@@ -95,6 +97,8 @@ def pretty_judge(name: str) -> str:
         return "Heuristic (3-gram repeats)"
     if name.startswith("llm:"):
         return name[4:]
+    if name.startswith("embed:"):
+        return f"Embedding repeats ({name[6:]})"
     if name.startswith("decision:"):
         _, prov, model = (name.split(":") + ["", ""])[:3]
         return f"{prov} ({model})"
@@ -153,6 +157,8 @@ with tab_results:
 
         lines = []
         hk = f"human–human κ = <b>{fmt(H.get('kappa'))}</b> on {H.get('n_double', 0)} double-labelled calls" if H else ""
+        if H and H.get("n_raters", 2) > 2 and H.get("alpha") is not None:
+            hk += f" (Krippendorff's α = <b>{fmt(H['alpha'])}</b> across {H['n_raters']} raters)"
         lines.append(f"<b>{int(best.n)}</b> labelled calls ({fmt(100 * H.get('loop_rate', float('nan')), 0)}% loops); "
                      f"{hk}." if H else f"<b>{int(best.n)}</b> labelled calls.")
         top = f"Best judge: <b>{html.escape(pretty_judge(best.judge))}</b>, κ = <b>{fmt(best.kappa)}</b> " \
@@ -202,8 +208,12 @@ with tab_results:
             Judge=lambda d: d.judge.map(pretty_judge),
             **{"κ [95% CI]": lambda d: [f"{fmt(k)}  [{fmt(a)}, {fmt(b)}]" for k, a, b in zip(d.kappa, d.kappa_lo, d.kappa_hi)]},
         )
+        if "kappa_run_sd" not in table:
+            table["kappa_run_sd"], table["flip_rate"] = float("nan"), float("nan")
+        table["Runs"] = table.get("n_runs", pd.Series(1, index=table.index)).fillna(1).astype(int)
         st.dataframe(
-            table[["Judge", "κ [95% CI]", "precision", "recall", "n", "n_null", "p50_ms", "p95_ms", "usd_per_1k"]],
+            table[["Judge", "κ [95% CI]", "precision", "recall", "n", "n_null", "Runs", "kappa_run_sd", "flip_rate",
+                   "p50_ms", "p95_ms", "usd_per_1k"]],
             hide_index=True, use_container_width=True,
             column_config={
                 "precision": st.column_config.NumberColumn("Precision (loop)", format="%.2f"),
@@ -211,14 +221,55 @@ with tab_results:
                 "n": st.column_config.NumberColumn("Scored", format="%d"),
                 "n_null": st.column_config.NumberColumn("Failed / unparseable", format="%d",
                                                         help="Counted, never treated as 'no loop'."),
+                "kappa_run_sd": st.column_config.NumberColumn("κ SD across runs", format="%.3f",
+                                                              help="Same judge, same calls, run again."),
+                "flip_rate": st.column_config.NumberColumn("Verdicts that flip", format="%.2f",
+                                                           help="Share of calls whose verdict changes between runs."),
                 "p50_ms": st.column_config.NumberColumn("p50 latency", format="%.0f ms"),
                 "p95_ms": st.column_config.NumberColumn("p95 latency", format="%.0f ms"),
                 "usd_per_1k": st.column_config.NumberColumn("$ / 1,000 calls", format="$%.3f",
                                                             help="From token counts and config/prices.json."),
             },
         )
-        st.caption("Latency is wall-clock from one machine and includes network time. Cost uses list prices in "
-                   "config/prices.json, which you can edit.")
+        st.caption("κ, precision and recall use each judge's first run; later runs give the spread. Latency is "
+                   "wall-clock including network time, pooled over every machine that measured it (see below). "
+                   "Cost uses list prices in config/prices.json, which you can edit.")
+
+        with st.expander("Compare with other benchmarks"):
+            st.caption("κ depends on how common loops are, so κ from sets with different loop rates can't be compared "
+                       "directly. PABAK and balanced accuracy don't depend on the loop rate, and the κ columns show what "
+                       "each judge would score, with the same sensitivity and specificity, at a fixed loop rate.")
+            cmp_cols = [c for c in ["f1", "balanced_accuracy", "pabak", "kappa_at_10pct", "kappa_at_20pct",
+                                    "kappa_at_50pct"] if c in table]
+            st.dataframe(table[["Judge"] + cmp_cols], hide_index=True, use_container_width=True,
+                         column_config={
+                             "f1": st.column_config.NumberColumn("F1 (loop)", format="%.2f"),
+                             "balanced_accuracy": st.column_config.NumberColumn("Balanced accuracy", format="%.2f"),
+                             "pabak": st.column_config.NumberColumn("PABAK", format="%.2f"),
+                             "kappa_at_10pct": st.column_config.NumberColumn("κ at 10% loops", format="%.2f"),
+                             "kappa_at_20pct": st.column_config.NumberColumn("κ at 20% loops", format="%.2f"),
+                             "kappa_at_50pct": st.column_config.NumberColumn("κ at 50% loops", format="%.2f"),
+                         })
+            if H:
+                st.caption(f"This set: loop rate {fmt(100 * H.get('loop_rate', float('nan')), 0)}%, rubric v1 "
+                           "(in the README).")
+
+        LT = D["latency"]
+        if LT is not None and len(LT) and LT.location.nunique() > 1:
+            with st.expander("Latency by machine"):
+                st.dataframe(LT.assign(Judge=lambda d: d.judge.map(pretty_judge))[["Judge", "location", "n", "p50_ms",
+                                                                                    "p95_ms"]],
+                             hide_index=True, use_container_width=True,
+                             column_config={"p50_ms": st.column_config.NumberColumn("p50", format="%.0f ms"),
+                                            "p95_ms": st.column_config.NumberColumn("p95", format="%.0f ms")})
+
+        if H and len(H.get("pairwise", [])) > 1:
+            with st.expander("Agreement between raters"):
+                st.dataframe(pd.DataFrame([{"Raters": f"{p['a']} – {p['b']}", "Calls": p["n"],
+                                            "κ [95% CI]": f"{fmt(p['kappa'])}  [{fmt(p['kappa_lo'])}, {fmt(p['kappa_hi'])}]",
+                                            "Raw agreement": p["raw_agreement"]} for p in H["pairwise"]]),
+                             hide_index=True, use_container_width=True,
+                             column_config={"Raw agreement": st.column_config.NumberColumn(format="%.2f")})
 
         langs = S[S.language != "all"]
         if len(langs):

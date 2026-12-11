@@ -36,33 +36,37 @@ def char_ngram_cosine(a: str, b: str) -> float:
     return dot / (na * nb) if na and nb else 0.0
 
 
-def loop_score(turns: list[dict]) -> float:
-    """Max over agent turns of the 2nd-highest similarity to an earlier counted agent turn.
-    loop  <=>  score >= threshold  (i.e. some turn has >= 2 earlier turns above threshold)."""
-    counted: list[str] = []
-    best = 0.0
-    prev_caller = ""
+def counted_agent_turns(turns: list[dict]) -> list[str]:
+    """Agent turns in order, minus those answering a caller's request to repeat."""
+    out, prev_caller = [], ""
     for t in turns:
         if t["role"] == "user":
             prev_caller = t["content"]
-            continue
-        if t["role"] != "assistant":
-            continue
-        if prev_caller and is_repeat_request(prev_caller):
+        elif t["role"] == "assistant":
+            if not (prev_caller and is_repeat_request(prev_caller)):
+                out.append(t["content"])
             prev_caller = ""
-            continue
-        sims = sorted((char_ngram_cosine(t["content"], e) for e in counted), reverse=True)
-        if len(sims) >= 2:
-            best = max(best, sims[1])
-        counted.append(t["content"])
-        prev_caller = ""
+    return out
+
+
+def score_from_sim(items: list, sim) -> float:
+    """Max over items of the 2nd-highest similarity to an earlier item.
+    loop  <=>  score >= threshold  (i.e. some agent turn has >= 2 earlier turns above threshold)."""
+    best = 0.0
+    for i in range(2, len(items)):
+        sims = sorted((sim(items[i], items[k]) for k in range(i)), reverse=True)
+        best = max(best, sims[1])
     return best
 
 
-def tune_threshold(transcripts: list[list[dict]], labels: list[int], grid=None) -> float:
+def loop_score(turns: list[dict]) -> float:
+    return score_from_sim(counted_agent_turns(turns), char_ngram_cosine)
+
+
+def tune_threshold(transcripts: list[list[dict]], labels: list[int], grid=None, scores=None) -> float:
     from bench.stats import kappa
 
-    scores = [loop_score(t) for t in transcripts]
+    scores = scores if scores is not None else [loop_score(t) for t in transcripts]
     grid = grid or [round(0.30 + 0.02 * i, 2) for i in range(36)]  # 0.30 .. 1.00
     best, best_k = 0.8, -2.0
     for th in grid:
@@ -72,18 +76,20 @@ def tune_threshold(transcripts: list[list[dict]], labels: list[int], grid=None) 
     return best
 
 
-def cross_val_predict(transcripts: list[list[dict]], labels: list[int], k: int = 5, seed: int = 0):
-    """Out-of-fold predictions, so the heuristic is never scored on calls it was tuned on."""
+def cross_val_predict(transcripts: list[list[dict]], labels: list[int], k: int = 5, seed: int = 0, scores=None):
+    """Out-of-fold predictions, so the heuristic is never scored on calls it was tuned on.
+    Pass precomputed `scores` to tune any score-based judge (e.g. the embedding judge) the same way."""
+    scores = scores if scores is not None else [loop_score(t) for t in transcripts]
     idx = list(range(len(transcripts)))
     random.Random(seed).shuffle(idx)
     folds = [idx[i::k] for i in range(k)]
     preds, thresholds = [None] * len(idx), []
     for f in folds:
         train = [i for i in idx if i not in set(f)]
-        th = tune_threshold([transcripts[i] for i in train], [labels[i] for i in train])
+        th = tune_threshold([], [labels[i] for i in train], scores=[scores[i] for i in train])
         thresholds.append(th)
         for i in f:
-            preds[i] = int(loop_score(transcripts[i]) >= th)
+            preds[i] = int(scores[i] >= th)
     return preds, thresholds
 
 

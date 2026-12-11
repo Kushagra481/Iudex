@@ -23,7 +23,9 @@ def to_tasks(rows: list[dict]) -> list[dict]:
     return [{"data": {"transcript": render(r["turns"]), "call_id": r["id"]}} for r in rows]
 
 
-def split(rows: list[dict], n_main: int = 300, n_double: int = 100, n_pilot: int = 30, seed: int = 7) -> dict:
+def split(rows: list[dict], n_main: int = 300, n_double: int = 100, n_pilot: int = 30, seed: int = 7,
+          extra_raters: tuple[str, ...] = ("B",)) -> dict:
+    """Rater A labels all n_main; every extra rater labels the same n_double overlap, alone, in their own order."""
     rows = list(rows)
     if len(rows) < n_main + n_pilot:
         raise ValueError(f"need {n_main + n_pilot} transcripts, have {len(rows)}")
@@ -31,8 +33,12 @@ def split(rows: list[dict], n_main: int = 300, n_double: int = 100, n_pilot: int
     rng.shuffle(rows)
     pilot, main = rows[:n_pilot], rows[n_pilot:n_pilot + n_main]
     double = rng.sample(main, n_double)
-    rng.shuffle(double)  # rater B sees a different order from rater A
-    return {"pilot": pilot, "rater_a": main, "rater_b": double}
+    out = {"pilot": pilot, "rater_a": main}
+    for r in extra_raters:
+        order = list(double)
+        random.Random(f"{seed}:{r}").shuffle(order)  # each rater sees their own order
+        out[f"rater_{r.lower()}"] = order
+    return out
 
 
 def labels_from_ls(export: list[dict], rater: str) -> list[dict]:
@@ -63,13 +69,14 @@ def main() -> None:
     s.add_argument("--src", default="data/transcripts.jsonl")
     s.add_argument("--out", default="data/labelstudio")
     s.add_argument("--seed", type=int, default=7)
+    s.add_argument("--raters", default="B", help="extra raters for the 100-call overlap, e.g. B,C,D")
     i = sub.add_parser("import")
     i.add_argument("--ls", required=True)
     i.add_argument("--rater", required=True)
     i.add_argument("--out", default="data/labels.csv")
     a = ap.parse_args()
     if a.cmd == "split":
-        parts = split(_load(a.src), seed=a.seed)
+        parts = split(_load(a.src), seed=a.seed, extra_raters=tuple(x.strip() for x in a.raters.split(",") if x.strip()))
         Path(a.out).mkdir(parents=True, exist_ok=True)
         for name, rows in parts.items():
             Path(a.out, f"{name}.json").write_text(json.dumps(to_tasks(rows), ensure_ascii=False, indent=1))

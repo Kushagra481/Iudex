@@ -42,6 +42,8 @@ _pending_ — `results/summary.csv` (κ with 95% CI, precision/recall on the loo
      that answer a caller's request to repeat. Threshold tuned by 5-fold cross-validation; scored out-of-fold.
    - `llm`: any OpenAI-compatible model, temperature 0, JSON only. Unparseable or failed calls are recorded as
      `null` and counted, never treated as "no loop".
+   - `embed`: the heuristic's rule on multilingual sentence embeddings, so a question repeated in another language
+     counts. Threshold tuned by 5-fold cross-validation; scored out-of-fold.
    - `decision`: Bolna's `DecisionModel` for each provider with a key; providers without one are skipped and listed.
 7. **Statistics** (`bench/stats.py`): Cohen's κ, precision and recall on the loop class, overall and per language;
    95% intervals from 2,000 bootstrap resamples; paired bootstrap for differences between judges on the same calls;
@@ -57,14 +59,16 @@ loop = 0: the caller asked for a repeat; one re-ask after silence or an unclear 
           to confirm; repeated goodbyes.
 ```
 
-## Limitations
+## Limitations, and what the benchmark does about each
 
-- Synthetic calls from one simulator model; real callers and ASR errors are messier.
-- Two raters; human agreement bounds what any judge can show.
-- One run per judge model; LLM output varies between runs.
-- Latency is measured from one machine and includes network time.
-- Not comparable with published κ values from other benchmarks: their rubric and loop rate differ or are unpublished.
-- The heuristic cannot see that a Hindi question and its English translation are the same question.
+| Limitation | What is done | What remains |
+|---|---|---|
+| Synthetic calls | Several simulator models rotate per call (`AGENT_MODELS`, `CALLER_MODELS`); a seeded ASR-error layer (`bench/asr_noise.py`: misheard words, dropped words, fillers, digit slips) corrupts what the agent hears in ~60% of calls, and the transcript holds that heard version | Still simulated. Real calls (consenting people, no real personal data) are the only fix and are reported in a separate table |
+| Few raters | Any number of raters: every extra rater labels the same 100-call overlap alone (`bench.export split --raters B,C,D`); pairwise κ and Krippendorff's α across all raters | Needs real people; human agreement still caps what any judge can show |
+| One run per judge | `--runs K` (default 3): κ spread across runs, share of verdicts that flip, majority-vote κ | Runs are on one day; providers change models over time |
+| Latency from one machine | Every verdict records where it was measured; `.github/workflows/latency-probe.yml` re-measures from a GitHub-hosted runner; results split by machine | Two networks, not a global sample; includes network time by design |
+| κ not comparable across benchmarks | Also reported: F1, balanced accuracy, PABAK (loop-rate independent) and κ re-expressed at 10%, 20% and 50% loop rates from each judge's sensitivity/specificity; rubric and loop rate published | Different rubrics still define "loop" differently; no fix for an unpublished rubric |
+| Heuristic misses Hindi→English repeats | New `embed:` judge: the same repeat rule on multilingual embeddings (`EMBED_MODEL`), cross-validated threshold. The 3-gram heuristic is kept as the no-API baseline | Embedding similarity also matches legitimately similar questions; scored against humans like every judge |
 
 ## Reproduce
 
@@ -77,7 +81,7 @@ python -m bench.simulate --n 20 --out data/pilot.jsonl          # pilot
 python -m bench.simulate --n 400 --out data/transcripts.jsonl   # full run, resumable
 python -m bench.export split                                    # Label Studio tasks in data/labelstudio/
 python -m bench.export import --ls export_A.json --rater A      # after labelling (also B, final)
-python -m bench.run_judges
+python -m bench.run_judges --runs 3
 python -m bench.stats
 streamlit run app.py
 ```

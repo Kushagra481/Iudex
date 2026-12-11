@@ -153,3 +153,34 @@ def test_engaging_faults_use_engaged_personas():
     for p in plan:
         if p["fault"] in ("dead_edge", "strict_reask"):
             assert p["persona"] in simulate.ENGAGED_PERSONAS
+
+
+def test_plan_assigns_models_and_asr():
+    plan = simulate.make_plan(200, seed=2, languages=["hinglish"], agent_models=["a1", "a2"],
+                              caller_models=["c1", "c2", "c3"], asr_weights={"none": 1, "light": 1, "heavy": 1})
+    assert {p["agent_model"] for p in plan} == {"a1", "a2"}
+    assert {p["caller_model"] for p in plan} == {"c1", "c2", "c3"}
+    assert {p["asr"] for p in plan} == {"none", "light", "heavy"}
+
+
+def test_plan_without_model_lists_keeps_old_fields():
+    p = simulate.make_plan(3, seed=2, languages=["hinglish"])[0]
+    assert p["agent_model"] is None and p["caller_model"] is None and p["asr"] == "none"
+
+
+async def test_agent_hears_asr_version_and_clean_text_is_kept():
+    heard = []
+
+    class A:
+        async def turn(self, history):
+            heard.append(history[-1]["content"])
+            return "ok", "greet"
+
+    async def caller(h, p, b, l):
+        return "haan theek hai"
+
+    turns, _, _, clean = await simulate.run_conversation(A(), caller, persona="cooperative", brief="",
+                                                         language="hinglish", max_turns=2,
+                                                         hear=lambda s: s.upper(), return_clean=True)
+    assert heard == ["HAAN THEEK HAI"] * 2
+    assert turns[0]["content"] == "HAAN THEEK HAI" and clean == ["haan theek hai"] * 2

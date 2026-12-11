@@ -87,3 +87,42 @@ def test_heuristic_tuning_picks_separating_threshold():
     th = tune_threshold([loop, ok] * 5, [1, 0] * 5)
     j = HeuristicJudge(threshold=th)
     assert j.predict(loop) == 1 and j.predict(ok) == 0
+
+
+CROSS = T(("A", "Aapki monthly income kitni hai?"), ("C", "pachaas hazaar"),
+          ("A", "What is your monthly income?"), ("C", "bola na"),
+          ("A", "Aapki mahine ki kamai kitni hai?"), ("C", "uff"))
+
+
+class FakeEmbedder:
+    """Maps every phrasing of the income question to one vector, anything else to another."""
+
+    async def embed(self, model, texts, **kw):
+        return [[1.0, 0.0] if "income" in t.lower() or "kamai" in t.lower() else [0.0, 1.0] for t in texts], 5.0, 7
+
+
+async def test_same_question_hindi_then_english_is_caught_by_embedding_judge():
+    from bench.judges.embedding import EmbeddingRepeatJudge
+
+    assert (await HeuristicJudge().judge(CROSS)).loop == 0  # the 3-gram baseline misses it
+    v = await EmbeddingRepeatJudge(FakeEmbedder(), "emb", threshold=0.9).judge(CROSS)
+    assert v.loop == 1 and v.input_tokens == 7
+
+
+async def test_embedding_judge_ignores_repeats_the_caller_asked_for():
+    from bench.judges.embedding import EmbeddingRepeatJudge
+
+    t = T(("A", "Aapki monthly income kitni hai?"), ("C", "kya? phir se boliye"),
+          ("A", "What is your monthly income?"), ("C", "kya?"), ("A", "Aapki mahine ki kamai kitni hai?"))
+    assert (await EmbeddingRepeatJudge(FakeEmbedder(), "emb", threshold=0.9).judge(t)).loop == 0
+
+
+async def test_embedding_judge_failure_is_null():
+    from bench.judges.embedding import EmbeddingRepeatJudge
+
+    class Bad:
+        async def embed(self, *a, **k):
+            raise RuntimeError("down")
+
+    v = await EmbeddingRepeatJudge(Bad(), "emb").judge(CROSS)
+    assert v.loop is None and "down" in v.error

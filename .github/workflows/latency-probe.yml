@@ -1,0 +1,32 @@
+# Measures judge latency from a GitHub-hosted runner (a second machine and network), so latency is not from one
+# machine only. Needs repository secrets LLM_BASE_URL and LLM_API_KEY, and committed data. Run it from the Actions
+# tab; it uploads data/verdicts.jsonl rows tagged location=github-actions as an artifact to merge.
+name: latency-probe
+on:
+  workflow_dispatch:
+    inputs:
+      n:
+        description: calls to judge
+        default: "50"
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+      - run: pip install -r requirements-bench.txt
+      - name: Probe
+        env:
+          LLM_BASE_URL: ${{ secrets.LLM_BASE_URL }}
+          LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
+          JUDGE_MODELS: ${{ vars.JUDGE_MODELS }}
+          BENCH_LOCATION: github-actions-${{ runner.os }}
+          MAX_USD: "1"
+        run: python -m bench.run_judges --runs 1 --latency-only ${{ inputs.n }} --out probe_verdicts.jsonl --usage probe_usage.jsonl
+      - uses: actions/upload-artifact@v4
+        with:
+          name: latency-probe
+          path: probe_verdicts.jsonl

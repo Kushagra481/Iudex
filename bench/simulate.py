@@ -69,8 +69,13 @@ def _weighted(rng: random.Random, weights: dict) -> str:
     return rng.choices(keys, weights=[weights[k] for k in keys])[0]
 
 
-def make_plan(n: int, seed: int, languages: list[str]) -> list[dict]:
-    """Deterministic list of conversation specs. Item i depends only on (seed, i), so prefixes are stable."""
+ASR_WEIGHTS = {"none": 0.4, "light": 0.4, "heavy": 0.2}
+
+
+def make_plan(n: int, seed: int, languages: list[str], agent_models: list[str] | None = None,
+              caller_models: list[str] | None = None, asr_weights: dict | None = None) -> list[dict]:
+    """Deterministic list of conversation specs. Item i depends only on (seed, i), so prefixes are stable.
+    Models and ASR level are drawn from a separate stream so adding them leaves the other fields unchanged."""
     plan = []
     for i in range(n):
         rng = random.Random(f"{seed}:{i}")
@@ -89,6 +94,10 @@ def make_plan(n: int, seed: int, languages: list[str]) -> list[dict]:
             "language": rng.choice(languages),
             "seed": rng.randrange(1, 2**31),
         })
+        r2 = random.Random(f"{seed}:{i}:sim")
+        plan[-1]["agent_model"] = r2.choice(agent_models) if agent_models else None
+        plan[-1]["caller_model"] = r2.choice(caller_models) if caller_models else None
+        plan[-1]["asr"] = _weighted(r2, asr_weights) if asr_weights else "none"
     return plan
 
 
@@ -105,25 +114,34 @@ def caller_system_prompt(persona: str, brief: str, language: str) -> str:
 
 async def run_conversation(agent, caller: CallerFn, *, persona: str, brief: str, language: str,
                            max_turns: int = MAX_TURNS,
-                           min_turns_before_hangup: int = MIN_TURNS_BEFORE_HANGUP) -> tuple[list[dict], list[str], str]:
-    """Caller speaks first (picks up the phone). Returns (turns, node_trace, end_reason)."""
+                           min_turns_before_hangup: int = MIN_TURNS_BEFORE_HANGUP,
+                           hear: Callable[[str], str] | None = None, return_clean: bool = False):
+    """Caller speaks first (picks up the phone). Returns (turns, node_trace, end_reason[, clean caller lines]).
+    `hear` turns what the caller said into what the agent hears (simulated ASR); the transcript holds the heard
+    version, as a real call transcript would."""
     turns: list[dict] = []
     trace: list[str] = []
+    clean: list[str] = []
+
+    def done(end):
+        return (turns, trace, end, clean) if return_clean else (turns, trace, end)
+
     for _ in range(max_turns):
         said = (await caller(turns, persona, brief, language)).strip()
         n_caller = sum(t["role"] == "user" for t in turns) + 1
         hung_up = HANGUP in said and n_caller >= min_turns_before_hangup
         said = said.replace(HANGUP, "").strip()
         if said:
-            turns.append({"role": "user", "content": said})
+            clean.append(said)
+            turns.append({"role": "user", "content": hear(said) if hear else said})
         if hung_up:
-            return turns, trace, "caller_hangup"
+            return done("caller_hangup")
         reply, node = await agent.turn(turns)
         turns.append({"role": "assistant", "content": reply})
         trace.append(node)
         if node in graphs.EXIT_NODES:
-            return turns, trace, "agent_exit"
-    return turns, trace, "max_turns"
+            return done("agent_exit")
+    return done("max_turns")
 
 
 async def run_all(plan: list[dict], run_one: Callable[[dict], Awaitable[dict]], out: Path, *, concurrency: int = 4,
@@ -231,18 +249,26 @@ def make_caller(llm: LLM, model: str, seed: int) -> CallerFn:
 
 
 def make_run_one(llm: LLM, model: str, base_url: str, api_key: str):
+    from bench.asr_noise import corrupt
+
     async def run_one(item: dict) -> dict:
         CURRENT_CONV.set(item["id"])
         CURRENT_PURPOSE.set("agent")
         CURRENT_ERRORS.set([])
-        cfg = graphs.build(item["graph"], item["fault"], item["language"], model=model, base_url=base_url,
+        agent_model = item.get("agent_model") or model
+        caller_model = item.get("caller_model") or model
+        cfg = graphs.build(item["graph"], item["fault"], item["language"], model=agent_model, base_url=base_url,
                            llm_key=api_key)
         agent = BolnaAgent(cfg)
-        turns, trace, end = await run_conversation(agent, make_caller(llm, model, item["seed"]),
-                                                   persona=item["persona"], brief=CALLER_BRIEF[item["graph"]],
-                                                   language=item["language"])
+        asr_rng = random.Random(f"asr:{item['seed']}")
+        level = item.get("asr", "none")
+        turns, trace, end, clean = await run_conversation(
+            agent, make_caller(llm, caller_model, item["seed"]), persona=item["persona"],
+            brief=CALLER_BRIEF[item["graph"]], language=item["language"],
+            hear=(lambda s: corrupt(s, asr_rng, level)) if level != "none" else None, return_clean=True)
         return {"id": item["id"], "graph": item["graph"], "fault": item["fault"], "persona": item["persona"],
-                "language": item["language"], "turns": turns, "node_trace": trace, "model": model,
+                "language": item["language"], "turns": turns, "node_trace": trace, "model": agent_model,
+                "caller_model": caller_model, "asr": level, "caller_said": clean,
                 "seed": item["seed"] if llm.supports_seed else None, "plan_seed": item["seed"], "end": end}
 
     return run_one
@@ -260,7 +286,10 @@ async def _main(args) -> None:
     install_bolna_meter(budget)
     llm = LLM(cfg["base_url"], cfg["api_key"], budget)
     langs = [l.strip() for l in args.languages.split(",") if l.strip()]
-    plan = make_plan(args.n, args.seed, langs)
+    split = lambda v: [x.strip() for x in (v or "").split(",") if x.strip()] or None  # noqa: E731
+    plan = make_plan(args.n, args.seed, langs, agent_models=split(os.environ.get("AGENT_MODELS")),
+                     caller_models=split(os.environ.get("CALLER_MODELS")),
+                     asr_weights=ASR_WEIGHTS if os.environ.get("ASR_NOISE", "1") == "1" else None)
     try:
         stats = await run_all(plan, make_run_one(llm, cfg["sim_model"], cfg["base_url"], cfg["api_key"]),
                               Path(args.out), concurrency=args.concurrency, budget=budget)

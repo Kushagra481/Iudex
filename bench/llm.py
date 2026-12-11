@@ -46,7 +46,22 @@ class RateLimiter:
             await asyncio.sleep(wait)
 
 
-LIMITER = RateLimiter(float(os.environ.get("LLM_RPM", "0") or 0))
+_LIMITERS: dict[str, RateLimiter] = {}
+
+
+def limiter_for(model: str) -> RateLimiter:
+    """Free tiers limit requests per minute per model, so each model gets its own limiter (LLM_RPM each)."""
+    if model not in _LIMITERS:
+        _LIMITERS[model] = RateLimiter(float(os.environ.get("LLM_RPM", "0") or 0))
+    return _LIMITERS[model]
+
+
+_THOUGHT = re.compile(r"<thought>.*?(</thought>|$)", re.S | re.I)
+
+
+def strip_thoughts(text: str) -> str:
+    """Some open models (e.g. Gemma) put visible reasoning in <thought> tags; it is never part of what is said."""
+    return _THOUGHT.sub("", text or "").strip()
 
 RETRY_STATUS = {408, 409, 425, 429, 500, 502, 503, 504}
 
@@ -90,7 +105,7 @@ class LLM:
         headers = {"Authorization": f"Bearer {self.api_key}"}
         last = ""
         for attempt in range(self.max_retries + 1):
-            await LIMITER.acquire()
+            await limiter_for(model).acquire()
             t0 = time.perf_counter()
             try:
                 r = await self.client.post(self.base_url + "chat/completions", json=body, headers=headers)
@@ -102,7 +117,7 @@ class LLM:
                     data = r.json()
                     usage = data.get("usage") or {}
                     msg = (data.get("choices") or [{}])[0].get("message") or {}
-                    res = ChatResult(msg.get("content") or "", usage.get("prompt_tokens"),
+                    res = ChatResult(strip_thoughts(msg.get("content") or ""), usage.get("prompt_tokens"),
                                      usage.get("completion_tokens"), latency)
                     if self.budget:
                         self.budget.record(model=model, input_tokens=res.input_tokens, output_tokens=res.output_tokens,
@@ -125,6 +140,34 @@ class LLM:
                 if ra and ra.isdigit():
                     await asyncio.sleep(min(float(ra), 60))
                     continue
+            if attempt < self.max_retries:
+                await asyncio.sleep(min(60, 2 ** attempt) * (0.5 + random.random()))
+        raise Retryable(last)
+
+    async def embed(self, model: str, texts: list[str], *, purpose: str = "embed") -> tuple[list, float, int | None]:
+        """OpenAI-compatible /embeddings. Returns (vectors, latency_ms, input tokens if reported)."""
+        last = ""
+        for attempt in range(self.max_retries + 1):
+            await limiter_for(model).acquire()
+            t0 = time.perf_counter()
+            try:
+                r = await self.client.post(self.base_url + "embeddings", json={"model": model, "input": texts},
+                                           headers={"Authorization": f"Bearer {self.api_key}"})
+            except (httpx.TimeoutException, httpx.TransportError) as e:
+                last = f"{type(e).__name__}: {e}"
+            else:
+                latency = (time.perf_counter() - t0) * 1000
+                if r.status_code == 200:
+                    data = r.json()
+                    vecs = [d["embedding"] for d in sorted(data["data"], key=lambda d: d.get("index", 0))]
+                    tokens = (data.get("usage") or {}).get("prompt_tokens")
+                    if self.budget:
+                        self.budget.record(model=model, input_tokens=tokens, output_tokens=0, purpose=purpose,
+                                           conv_id=CURRENT_CONV.get(), latency_ms=latency)
+                    return vecs, latency, tokens
+                last = f"HTTP {r.status_code}: {r.text[:200]}"
+                if r.status_code not in RETRY_STATUS:
+                    raise RuntimeError(last)
             if attempt < self.max_retries:
                 await asyncio.sleep(min(60, 2 ** attempt) * (0.5 + random.random()))
         raise Retryable(last)
@@ -200,7 +243,11 @@ def install_bolna_meter(budget: Budget) -> None:
 
     async def throttle(request: httpx.Request) -> None:
         if request.url.path.endswith("/chat/completions"):
-            await LIMITER.acquire()
+            try:
+                model = json.loads(request.content or b"{}").get("model", "")
+            except ValueError:
+                model = ""
+            await limiter_for(model).acquire()
 
     def metered(base_url=None, http2=True, guarded=False):
         client = base(base_url=base_url, http2=http2, guarded=guarded)
