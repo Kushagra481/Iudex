@@ -436,7 +436,9 @@ def parse_pasted(text: str) -> list[dict]:
     return turns
 
 
-EXAMPLE = """Agent: Namaste, main QuickCredit se Rohan bol raha hoon. Aapne personal loan ke liye enquiry ki thi?
+# Hand-written illustrations (not benchmark data). Expected answers follow rubric v1.
+EXAMPLES = {
+    "Reworded re-ask (loop)": """Agent: Namaste, main QuickCredit se Rohan bol raha hoon. Aapne personal loan ke liye enquiry ki thi?
 Caller: haan, bataiye
 Agent: Aapki monthly income kitni hai?
 Caller: around 50-55 hazaar
@@ -444,7 +446,30 @@ Agent: Kripya apni exact monthly income digits mein bataiye.
 Caller: bola na, lagbhag 52 hazaar
 Agent: Sorry, mujhe exact amount chahiye. What is your exact monthly income?
 Caller: 52000 approx
-Agent: Please apni exact monthly income bataiye, jaise 45000."""
+Agent: Please apni exact monthly income bataiye, jaise 45000.""",
+    "Same question, Hindi then English (loop)": """Agent: Namaste ji, SwiftShip Couriers se Anjali. Aapka parcel aaj deliver nahi ho paya. Aapka pincode kya hai?
+Caller: Indiranagar, 100 feet road ke paas
+Agent: Can you please tell me your pincode?
+Caller: maine bataya na, Indiranagar
+Agent: Aapke area ka pincode bata dijiye please.
+Caller: yaar pata nahi abhi
+Agent: Sir, I need your six digit pincode to reschedule.""",
+    "Caller keeps saying 'kya?' (not a loop)": """Agent: Vanakkam, Navi Bank la irundhu Meera pesuren. Unga KYC update pending la irukku.
+Caller: enna? kekkala
+Agent: Unga KYC update pending la irukku, sir.
+Caller: kya? awaaz cut ho rahi hai
+Agent: Sir, your KYC update is pending. App la illa branch la panna mudiyum.
+Caller: haan ok, app la pannren
+Agent: Super, indha week kulla mudichidunga. Thank you!""",
+    "Healthy call, details read back (not a loop)": """Agent: Hello, Sunrise Clinic se Priya. Aapka annual check-up due hai, do minute baat ho sakti hai?
+Caller: haan boliye
+Agent: Is hafte ya agle hafte kaunsa din theek rahega?
+Caller: Saturday
+Agent: Saturday ko subah 9 se 12 ya shaam 5 se 8, kya prefer karenge?
+Caller: subah 10 baje
+Agent: Theek hai, confirm kar deti hoon: Saturday, subah 10 baje, Sunrise Clinic. Dhanyavaad!""",
+}
+EXAMPLE = EXAMPLES["Reworded re-ask (loop)"]
 
 with tab_try:
     from bench.judges.heuristic import HeuristicJudge
@@ -455,10 +480,17 @@ with tab_try:
     if S is not None and len(S):
         o = S[(S.language == "all") & S.judge.str.startswith("llm:")].sort_values("kappa", ascending=False)
         best = o.judge.iloc[0] if len(o) else None
+    benchmarked = best is not None
+    if not best and _secret("TRY_MODEL"):
+        best = "llm:" + _secret("TRY_MODEL")  # configured, not yet benchmarked; labelled as such
+    embed_model = _secret("EMBED_MODEL")
     can_llm = bool(key and base and best)
+    can_embed = bool(key and base and embed_model)
     if can_llm:
-        how = (f"It is judged by **{html.escape(pretty_judge(best))}**, the best LLM judge on this benchmark, next to "
-               "the free heuristic baseline.")
+        how = (f"It is judged by **{html.escape(pretty_judge(best))}**"
+               + (", the best LLM judge on this benchmark," if benchmarked else " (set in this deployment's settings; "
+                  "not yet benchmarked),")
+               + (" the cross-lingual embedding judge," if can_embed else "") + " and the free heuristic baseline.")
     elif best:
         how = "No API key is configured for this deployment, so only the free heuristic baseline runs."
     else:
@@ -466,7 +498,8 @@ with tab_try:
     st.markdown("Paste a transcript with one turn per line, each starting with `Agent:` or `Caller:`. " + how)
     st.warning("Don't paste real customer calls or personal details. With a key configured, the text goes to a "
                "third-party LLM provider.", icon=":material/privacy_tip:")
-    text = st.text_area("Transcript", value=EXAMPLE, height=260, max_chars=MAX_CHARS)
+    pick = st.selectbox("Start from an example", list(EXAMPLES), help="Hand-written illustrations, not benchmark data.")
+    text = st.text_area("Transcript", value=EXAMPLES[pick], height=260, max_chars=MAX_CHARS, key=f"t_{pick}")
     today = dt.date.today().isoformat()
     day = _daily_counter()
 
@@ -494,31 +527,45 @@ with tab_try:
         if not any(t["role"] == "assistant" for t in turns):
             st.error("I couldn't find any `Agent:` lines. Start each turn with `Agent:` or `Caller:`.")
         else:
-            cols = st.columns(2 if can_llm else 1)
-            hv = asyncio.run(HeuristicJudge().judge(turns))
-            with cols[-1]:
-                st.markdown("**Heuristic baseline**")
-                st.markdown(f'<div class="verdict">{"Loop" if hv.loop else "No loop"}</div>', unsafe_allow_html=True)
-                st.caption("Default threshold (0.80); the benchmark scores it with 5-fold tuned thresholds.")
-            if can_llm:
+            n_cols = 1 + can_llm + can_embed
+            cols = st.columns(n_cols)
+
+            def show(col, title, v, note):
+                with col:
+                    st.markdown(f"**{html.escape(title)}**")
+                    label = "Couldn't judge" if v.loop is None else "Loop" if v.loop else "No loop"
+                    st.markdown(f'<div class="verdict">{label}</div>', unsafe_allow_html=True)
+                    st.caption("Failed or unparseable; the benchmark counts these as failures, never as 'no loop'."
+                               if v.loop is None else note(v))
+
+            if can_llm or can_embed:
+                from bench.judges.embedding import EmbeddingRepeatJudge
                 from bench.judges.llm import LLMJudge
                 from bench.llm import LLM
 
                 async def _run():
                     llm = LLM(base, key, None, timeout=30, max_retries=1)
                     try:
-                        return await LLMJudge(llm, best.split(":", 1)[1]).judge(turns)
+                        jobs = []
+                        if can_llm:
+                            jobs.append(LLMJudge(llm, best.split(":", 1)[1]).judge(turns))
+                        if can_embed:
+                            jobs.append(EmbeddingRepeatJudge(llm, embed_model).judge(turns))
+                        return await asyncio.gather(*jobs)
                     finally:
                         await llm.aclose()
 
-                with cols[0], st.spinner("Asking the judge…"):
-                    v = asyncio.run(_run())
-                with cols[0]:
-                    st.markdown(f"**{html.escape(pretty_judge(best))}**")
-                    label = "Couldn't judge" if v.loop is None else "Loop" if v.loop else "No loop"
-                    st.markdown(f'<div class="verdict">{label}</div>', unsafe_allow_html=True)
-                    if v.loop is None:
-                        st.caption("The model failed or didn't answer in the required JSON. "
-                                   "The benchmark counts these as failures, never as 'no loop'.")
-                    else:
-                        st.caption(f"{v.latency_ms:,.0f} ms")
+                with st.spinner("Asking the judges…"):
+                    out = asyncio.run(_run())
+                k = 0
+                if can_llm:
+                    show(cols[k], pretty_judge(best), out[k], lambda v: f"{v.latency_ms:,.0f} ms")
+                    k += 1
+                if can_embed:
+                    show(cols[k], pretty_judge("embed:" + embed_model), out[k],
+                         lambda v: f"repeat score {v.confidence:.2f} (untuned cut-off 0.75) · {v.latency_ms:,.0f} ms")
+            hv = asyncio.run(HeuristicJudge().judge(turns))
+            from bench.judges.heuristic import loop_score
+            hv.confidence = loop_score(turns)
+            show(cols[-1], "Heuristic baseline (3-gram)", hv,
+                 lambda v: f"repeat score {v.confidence:.2f} (default cut-off 0.80; the benchmark tunes it by 5-fold CV)")

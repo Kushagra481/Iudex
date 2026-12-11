@@ -19,6 +19,23 @@ Independent work, not affiliated with Bolna.
 _pending_ — `results/summary.csv` (κ with 95% CI, precision/recall on the loop class, latency, cost per 1,000 calls),
 `results/curves.csv` (CI width vs number of labels), `results/pairs.json` (paired differences, labels needed).
 
+## Demo: local runs on four example calls
+
+Screen recordings of a local instance (`streamlit run app.py` with a key) judging four **hand-written example calls**
+in the "Try it" tab. These illustrate how the judges behave; they are not benchmark results (those come only from the
+labelled set via `bench.stats`). The LLM judge here is set in local settings and has not been benchmarked yet.
+
+![Reworded re-ask, caught by the LLM and embedding judges but not the 3-gram heuristic](docs/demo/reworded-reask-loop.gif)
+
+| Example call (expected) | LLM `gemini-3.1-flash-lite` | Embedding repeats | 3-gram heuristic | Video |
+|---|---|---|---|---|
+| Reworded re-ask (loop) | Loop | Loop | No loop | [mp4](docs/demo/reworded-reask-loop.mp4) |
+| Same question, Hindi then English (loop) | Loop | No loop (score 0.73, cut-off 0.75) | No loop | [mp4](docs/demo/hindi-english-repeat-loop.mp4) |
+| Caller keeps saying "kya?" (not a loop) | No loop | No loop | No loop | [mp4](docs/demo/caller-kya-not-loop.mp4) |
+| Healthy call, details read back (not a loop) | No loop | No loop | No loop | [mp4](docs/demo/healthy-readback-not-loop.mp4) |
+
+One run each, recorded on 2026-12-11. Re-record with `node scripts/record_demo.js` while the app runs locally.
+
 ## Method
 
 1. **Agents.** Six graphs of 5–6 nodes (`bench/graphs.py`): appointment booking, loan lead qualification, delivery
