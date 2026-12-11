@@ -1,0 +1,7 @@
+-r requirements.txt
+bolna @ git+https://github.com/bolna-ai/bolna@67e8db14168a7df16345c6805e7bf67534982146
+scikit-learn>=1.5
+numpy>=1.26
+python-dotenv>=1.0
+pytest>=8
+pytest-asyncio>=0.24
